@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from antang_api.java_business import java_business_call
 from antang_api.models import WearableObservation, WearableRecordType
 from antang_api.schemas.health_profile import (
     DistanceData,
@@ -25,6 +26,7 @@ from antang_api.schemas.health_profile import (
     WearableDashboardTotals,
     WearableDevice,
 )
+from antang_api.settings import settings
 
 _SOURCE_PACKAGES = (
     "com.huami.watch.hmwatchmanager",
@@ -89,6 +91,16 @@ async def read_wearable_dashboard(
 
     period_end = period_end or now or datetime.now(UTC)
     period_start = period_start or period_end - timedelta(days=30)
+    if settings.java_business_enabled:
+        dashboard = await java_business_call(
+            "GET",
+            "wearable-dashboard",
+            WearableDashboardResponse,
+            actor_id=user_id,
+            params={"start": period_start.isoformat(), "end": period_end.isoformat()},
+        )
+        assert dashboard is not None
+        return dashboard
     result = await session.execute(
         select(
             WearableObservation.source_package,
