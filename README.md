@@ -1,6 +1,6 @@
 # 安糖心语
 
-面向 1 型糖尿病用户的长期陪伴 App，关注低血糖恐惧。Android 使用 Expo / React Native，后端使用 FastAPI、PostgreSQL 和 LangGraph，血糖记录支持通过 Spring Boot 服务处理。
+面向 1 型糖尿病用户的长期陪伴 App，关注低血糖恐惧。Android 使用 Expo / React Native，后端使用 FastAPI、PostgreSQL 和 LangGraph，血糖记录支持通过 Spring Boot 服务处理。医护人员可使用Web端的医护工作台查看权限范围内的患者血糖趋势，并结合胰岛素和饮食记录了解血糖变化。
 
 ## 第一次参与开发
 
