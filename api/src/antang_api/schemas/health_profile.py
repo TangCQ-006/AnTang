@@ -16,8 +16,8 @@ from pydantic import (
 
 from antang_api.health_profile.types import (
     HealthFactSnapshot,
-    PersonalProfileUnit,
     PersonalProfileSnapshot,
+    PersonalProfileUnit,
 )
 from antang_api.models import (
     FactAssertion,
@@ -632,30 +632,34 @@ class BeliefNodeResponse(BaseModel):
     resolved: bool
 
 
-class BehaviorLogResponse(BaseModel):
-    """一条行为记录。带 id 是为了让患者自己删掉它。
-
-    label 由服务端给出，和汇总卡片上的说法保持一致；不在客户端各写一套词表，
-    否则同一条记录在两个界面里叫法会不一样。
-    """
+class BehaviorLogRecord(BaseModel):
+    """一条可由患者撤回的行为记录。"""
 
     id: UUID
     kind: str
-    label: str
     count: int
     note: str | None
     occurred_at: datetime
 
 
-class BeliefEventResponse(BaseModel):
+class BehaviorLogResponse(BehaviorLogRecord):
+    """展示标签与汇总卡片共用服务端词表。"""
+
+    label: str
+
+
+class BeliefEventRecord(BaseModel):
     """一条信念观测。quote 是患者原话，删掉这条观测等于连那句原话一起删。"""
 
     id: UUID
     belief_code: str
-    label: str
     quote: str
     occurrence: Literal["mentioned", "reframed", "denied"]
     detected_at: datetime
+
+
+class BeliefEventResponse(BeliefEventRecord):
+    label: str
 
 
 class FearSummaryResponse(BaseModel):

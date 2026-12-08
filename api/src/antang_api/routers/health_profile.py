@@ -2,11 +2,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import JSONResponse
-from sqlalchemy import Uuid, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from antang_api.behavioral import (
     BEHAVIOR_KIND_LABELS,
     delete_behavior_log,
@@ -16,26 +11,21 @@ from antang_api.behavioral import (
     read_fear_summary,
 )
 from antang_api.database import get_session
-from antang_api.health_profile.glucose import (
-    list_glucose_readings,
-    record_glucose_reading,
-    revoke_glucose_reading,
-    summarize_glucose,
-)
-from antang_api.schemas.glucose import (
-    GlucoseReadingCreate,
-    GlucoseReadingResponse,
-    GlucoseSummaryResponse,
-)
 from antang_api.health_profile.errors import (
     HealthProfileChangedError,
     HealthProfileInvariantError,
     InvalidProfileCardDecisionError,
     InvalidProfileProposalError,
-    ProfileClientActionConflictError,
     ProfileCardDecisionConflictError,
     ProfileCardNotFoundError,
+    ProfileClientActionConflictError,
     WearableImportConflictError,
+)
+from antang_api.health_profile.glucose import (
+    list_glucose_readings,
+    record_glucose_reading,
+    revoke_glucose_reading,
+    summarize_glucose,
 )
 from antang_api.health_profile.java_glucose import (
     JAVA_GLUCOSE_READINGS,
@@ -59,15 +49,7 @@ from antang_api.health_profile.wearable_service import (
     read_latest_wearable_observations,
     read_wearable_observations,
 )
-from antang_api.proactive_care.service import record_health_import
-from antang_api.psychosocial import (
-    Instrument,
-    PsychosocialProfile,
-    current_instrument,
-    read_latest_assessment_row,
-    record_assessment,
-    score_answers,
-)
+from antang_api.java_business import java_business_call
 from antang_api.models import (
     HYPOGLYCEMIA_BELIEFS,
     HealthProfileChange,
@@ -78,15 +60,31 @@ from antang_api.models import (
     WearableRecordType,
 )
 from antang_api.patient_access import get_patient_user
+from antang_api.proactive_care.service import record_health_import
+from antang_api.psychosocial import (
+    Instrument,
+    PsychosocialProfile,
+    current_instrument,
+    read_latest_assessment_row,
+    record_assessment,
+    score_answers,
+)
+from antang_api.schemas.glucose import (
+    GlucoseReadingCreate,
+    GlucoseReadingResponse,
+    GlucoseSummaryResponse,
+)
 from antang_api.schemas.health_profile import (
+    BehaviorLogRecord,
     BehaviorLogResponse,
+    BeliefEventRecord,
     BeliefEventResponse,
     BeliefNodeResponse,
     FearSummaryResponse,
+    HealthConnectRecordIdsResponse,
     HealthProfileChangeRequest,
     HealthProfileChangeResponse,
     HealthProfileResponse,
-    HealthConnectRecordIdsResponse,
     HeartRateData,
     HeartRateTrendPointResponse,
     InstrumentOptionResponse,
@@ -99,16 +97,30 @@ from antang_api.schemas.health_profile import (
     PsychosocialAssessmentRequest,
     PsychosocialInstrumentResponse,
     PsychosocialProfileResponse,
+    WearableDashboardResponse,
     WearableImportRequest,
     WearableImportResponse,
-    WearableDashboardResponse,
     WearableLatestResponse,
 )
+from antang_api.settings import settings
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy import Uuid, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/health-profile", tags=["health-profile"])
 
 # 信念枚举 → 中文标签。与行为词表同理，只在服务端留一份，客户端不再各写一套。
 _BELIEF_LABELS = dict(HYPOGLYCEMIA_BELIEFS)
+
+
+class _JavaBehaviors(BaseModel):
+    records: list[BehaviorLogRecord]
+
+
+class _JavaBeliefs(BaseModel):
+    records: list[BeliefEventRecord]
 
 
 @router.get("", response_model=HealthProfileResponse)
@@ -430,6 +442,22 @@ async def get_health_connect_record_ids(
     after: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 1000,
 ) -> HealthConnectRecordIdsResponse:
+    if settings.java_business_enabled:
+        params: dict[str, str | int] = {
+            "record_type": record_type.value,
+            "limit": limit,
+        }
+        if after is not None:
+            params["after"] = after
+        result = await java_business_call(
+            "GET",
+            "wearable-health-connect-ids",
+            HealthConnectRecordIdsResponse,
+            actor_id=user.id,
+            params=params,
+        )
+        assert result is not None
+        return result
     ids, next_after = await list_health_connect_record_ids(
         session,
         user_id=user.id,
@@ -459,7 +487,9 @@ def _instrument_response(instrument: Instrument) -> PsychosocialInstrumentRespon
             for option in instrument.options
         ],
         questions=[
-            InstrumentQuestionResponse(id=question.id, kind=question.kind, text=question.text)
+            InstrumentQuestionResponse(
+                id=question.id, kind=question.kind, text=question.text
+            )
             for question in instrument.questions
         ],
         gold_label=instrument.gold_label,
@@ -544,7 +574,9 @@ async def record_psychosocial_assessment(
         behavior_percent = request.fear_behavior_percent
         worry_percent = request.fear_worry_percent
         if behavior_percent is None or worry_percent is None:
-            raise HTTPException(status_code=422, detail="要么带逐题答案，要么带两个百分比")
+            raise HTTPException(
+                status_code=422, detail="要么带逐题答案，要么带两个百分比"
+            )
     row = await record_assessment(
         session,
         user_id=user.id,
@@ -709,6 +741,21 @@ async def list_fear_behavior_logs(
     汇总卡片只给次数，删不了；要让人自己删，得先看到是哪一条、哪一天。
     """
 
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "GET",
+            "fear-behavior",
+            _JavaBehaviors,
+            actor_id=user.id,
+            params={"days": days},
+        )
+        assert result is not None
+        return [
+            BehaviorLogResponse(
+                **row.model_dump(), label=BEHAVIOR_KIND_LABELS.get(row.kind, row.kind)
+            )
+            for row in result.records
+        ]
     rows = await read_behavior_logs(session, user_id=user.id, days=days)
     return [
         BehaviorLogResponse(
@@ -731,6 +778,22 @@ async def list_hypoglycemia_belief_events(
 ) -> list[BeliefEventResponse]:
     """逐条列出信念观测，带患者原话；删掉一条就是连那句原话一起删。"""
 
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "GET",
+            "belief-events",
+            _JavaBeliefs,
+            actor_id=user.id,
+            params={"days": days},
+        )
+        assert result is not None
+        return [
+            BeliefEventResponse(
+                **row.model_dump(),
+                label=_BELIEF_LABELS.get(row.belief_code, row.belief_code),
+            )
+            for row in result.records
+        ]
     rows = await read_belief_events(session, user_id=user.id, days=days)
     return [
         BeliefEventResponse(
@@ -753,6 +816,9 @@ async def delete_fear_behavior_log(
 ) -> None:
     """患者撤回一条「因为怕低血糖而做的事」记录：真删，不留痕。"""
 
+    if settings.java_business_enabled:
+        await java_business_call("DELETE", f"fear-behavior/{log_id}", actor_id=user.id)
+        return
     deleted = await delete_behavior_log(session, user_id=user.id, log_id=log_id)
     if not deleted:
         raise HTTPException(
@@ -769,6 +835,11 @@ async def delete_hypoglycemia_belief_event(
 ) -> None:
     """患者撤回一次信念观测：连同那句原话一起真删。"""
 
+    if settings.java_business_enabled:
+        await java_business_call(
+            "DELETE", f"belief-events/{event_id}", actor_id=user.id
+        )
+        return
     deleted = await delete_belief_event(session, user_id=user.id, event_id=event_id)
     if not deleted:
         raise HTTPException(

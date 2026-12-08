@@ -1,5 +1,15 @@
 # 安糖心语 Java 后端
 
+在 `api/.env` 为 `JAVA_API_INTERNAL_TOKEN` 设置随机值，然后在项目根目录运行
+`docker compose -f compose.yaml -f compose.java.yaml up -d --build`。
+这套配置启动 Spring Boot 并开启 Java 业务路由，Java 仅在 Compose 网络内提供服务。
+App 继续访问原地址。原始 Compose 配置仍可用于只启动 Python 的环境。
+
+在启用 Java 业务的环境中，患者的恐惧行为列表、信念事件列表和逐条撤回也由 Java
+访问 PostgreSQL。App 继续使用原 API 和原响应字段，查询按当前患者和日期窗口过滤，
+撤回只删除该患者自己的记录。手环同步前用于历史对账的 Health Connect 记录 ID 分页
+也由 Java 执行。Agent 对话产生日志和后续汇总仍由 Python 负责。
+
 内部接口 `GET /internal/glucose-readings/recent.csv?days=14` 可下载当前患者最近的血糖记录。沿用列表接口的内部令牌、患者角色和患者 ID 请求头，支持 1 至 90 天，最多返回最近 200 条有效记录。CSV 包含带时区的测量时间和以 mg/dL 为单位的血糖值，按测量时间倒序排列。空结果只返回表头。
 
 Java 17、Spring Boot、Spring Security Crypto、MyBatis-Plus 和 PostgreSQL。Java 实现账号、医护协同和血糖业务，FastAPI 保留公开的请求校验、身份依赖和响应格式，Agent 与客户端沿用原来的入口。
