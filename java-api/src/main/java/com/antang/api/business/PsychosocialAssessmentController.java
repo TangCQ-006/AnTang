@@ -40,6 +40,10 @@ public class PsychosocialAssessmentController {
     public Latest latest(@RequestHeader("X-Internal-Token") String token,
                          @RequestHeader("X-Actor-Id") UUID patient) {
         internalToken.require(token);
+        return new Latest(findLatest(jdbc, patient));
+    }
+
+    static Assessment findLatest(JdbcTemplate jdbc, UUID patient) {
         List<Assessment> rows = jdbc.query("""
                 SELECT fear_behavior_percent, fear_worry_percent, gold_score, instrument, assessed_at
                 FROM psychosocial_assessments
@@ -47,7 +51,7 @@ public class PsychosocialAssessmentController {
                 ORDER BY assessed_at DESC, created_at DESC
                 LIMIT 1
                 """, (row, index) -> assessment(row), patient);
-        return new Latest(rows.isEmpty() ? null : rows.get(0));
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     @PostMapping

@@ -135,6 +135,28 @@ class _LatestAssessment(BaseModel):
     assessment: _AssessmentRecord | None
 
 
+class _BeliefSummary(BaseModel):
+    belief_code: str
+    mentions: int
+    reframes: int
+    denials: int
+    latest_quote: str
+    latest_detected_at: datetime
+
+
+class _JavaFearSummary(BaseModel):
+    window_start: datetime
+    window_end: datetime
+    behavior_counts: dict[str, int]
+    behavior_total: int
+    monitoring_weekly: float
+    avoidance_weekly: float
+    beliefs: list[_BeliefSummary]
+    assessment: _AssessmentRecord | None
+    discrepancy: Literal["aligned", "implicit_higher", "explicit_higher", "unknown"]
+    discrepancy_note: str
+
+
 @router.get("", response_model=HealthProfileResponse)
 async def get_health_profile(
     user: Annotated[User, Depends(get_patient_user)],
@@ -641,6 +663,31 @@ async def get_fear_summary(
 ) -> FearSummaryResponse:
     """显性分数与行为代理的对照，供 App 在心理社会卡片下展示。"""
 
+    if settings.java_business_enabled:
+        java_summary = await java_business_call(
+            "GET",
+            "fear-summary",
+            _JavaFearSummary,
+            actor_id=user.id,
+            params={"days": days},
+        )
+        assert java_summary is not None
+        return FearSummaryResponse(
+            **java_summary.model_dump(exclude={"assessment", "beliefs"}),
+            assessment=(
+                _psychosocial_response(java_summary.assessment)
+                if java_summary.assessment is not None
+                else None
+            ),
+            beliefs=[
+                BeliefNodeResponse(
+                    **belief.model_dump(),
+                    label=_BELIEF_LABELS.get(belief.belief_code, belief.belief_code),
+                    resolved=belief.denials + belief.reframes >= belief.mentions,
+                )
+                for belief in java_summary.beliefs
+            ],
+        )
     summary = await read_fear_summary(session, user_id=user.id, days=days)
     assessment = (
         _psychosocial_response(summary.assessment_row)

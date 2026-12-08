@@ -27,6 +27,13 @@ public class BehaviorRecordsController {
         this.records = records;
     }
 
+    @GetMapping("/fear-summary")
+    public BehaviorRecords.FearSummary summary(@RequestHeader("X-Internal-Token") String token,
+            @RequestHeader("X-Actor-Id") UUID patient, @RequestParam @Min(7) @Max(90) int days) {
+        internalToken.require(token);
+        return records.summary(patient, days);
+    }
+
     @GetMapping("/fear-behavior")
     public BehaviorRecords.Behaviors behaviors(@RequestHeader("X-Internal-Token") String token,
             @RequestHeader("X-Actor-Id") UUID patient, @RequestParam @Min(1) @Max(90) int days) {
