@@ -157,6 +157,11 @@ class _JavaFearSummary(BaseModel):
     discrepancy_note: str
 
 
+class _WearableProfile(BaseModel):
+    wearable_latest: list[WearableLatestResponse]
+    heart_rate_trend: list[HeartRateTrendPointResponse]
+
+
 @router.get("", response_model=HealthProfileResponse)
 async def get_health_profile(
     user: Annotated[User, Depends(get_patient_user)],
@@ -169,6 +174,21 @@ async def read_health_profile(
     session: AsyncSession, user_id: UUID
 ) -> HealthProfileResponse:
     snapshot = await load_health_profile_snapshot(session, user_id)
+    if settings.java_business_enabled:
+        wearable = await java_business_call(
+            "GET",
+            "wearable-profile",
+            _WearableProfile,
+            actor_id=user_id,
+            params={"end": datetime.now(UTC).isoformat()},
+        )
+        assert wearable is not None
+        return HealthProfileResponse(
+            personal_profile=snapshot.personal_profile,
+            health_facts=snapshot.health_facts,
+            wearable_latest=wearable.wearable_latest,
+            heart_rate_trend=wearable.heart_rate_trend,
+        )
     latest = await read_latest_wearable_observations(
         session,
         user_id=user_id,

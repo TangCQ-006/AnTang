@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -57,6 +58,44 @@ public class WearableDashboardService {
                         Comparator.reverseOrder()))
                 .toList();
         return new Dashboard(start, end, result);
+    }
+
+    public ProfileObservations profileObservations(UUID patient, OffsetDateTime end) {
+        List<LatestObservation> latest = jdbc.query("""
+                SELECT DISTINCT ON (record_type) record_type, end_time, data, source_package
+                FROM wearable_observations
+                WHERE user_id = ? AND provider = 'health_connect' AND deleted_at IS NULL
+                ORDER BY record_type, end_time DESC, id DESC
+                """, (row, index) -> new LatestObservation(row.getString("record_type"),
+                row.getObject("end_time", OffsetDateTime.class), parse(row.getString("data")),
+                row.getString("source_package")), patient);
+        var heartRate = latest.stream().filter(row -> row.recordType().equals("heart_rate")).findFirst();
+        List<HeartRatePoint> trend = heartRate.isPresent()
+                ? profileHeartRate(patient, heartRate.get().sourcePackage(), end.minusHours(6), end)
+                : List.of();
+        return new ProfileObservations(latest, trend);
+    }
+
+    private List<HeartRatePoint> profileHeartRate(UUID patient, String source, OffsetDateTime start,
+                                                  OffsetDateTime end) {
+        Map<Instant, HeartRatePoint> points = new TreeMap<>();
+        jdbc.query("""
+                SELECT data FROM wearable_observations
+                WHERE user_id = ? AND source_package = ? AND provider = 'health_connect'
+                  AND record_type = 'heart_rate' AND deleted_at IS NULL
+                  AND end_time >= ? AND start_time <= ?
+                ORDER BY start_time DESC, id DESC
+                LIMIT 5000
+                """, row -> {
+                    for (JsonNode sample : parse(row.getString("data")).required("samples")) {
+                        var time = OffsetDateTime.parse(sample.required("time").asText());
+                        if (!time.isBefore(start) && !time.isAfter(end)) {
+                            points.put(time.toInstant(),
+                                    new HeartRatePoint(time, sample.required("beats_per_minute").intValue()));
+                        }
+                    }
+                }, patient, source, start, end);
+        return List.copyOf(points.values());
     }
 
     private JsonNode parse(String value) {
@@ -194,6 +233,9 @@ public class WearableDashboardService {
                          Totals totals) {}
     public record Day(LocalDate day, long steps, double distanceMeters) {}
     public record HeartRatePoint(OffsetDateTime observedAt, int beatsPerMinute) {}
+    public record LatestObservation(String recordType, OffsetDateTime observedAt, JsonNode data,
+                                    String sourcePackage) {}
+    public record ProfileObservations(List<LatestObservation> wearableLatest, List<HeartRatePoint> heartRateTrend) {}
     public record SleepSession(OffsetDateTime startTime, OffsetDateTime endTime, JsonNode stages) {}
     public record Totals(int heartRateSamples, Integer heartRateMinimum, Integer heartRateMaximum,
                          Double heartRateAverage, long steps, double distanceMeters, int oxygenSaturationSamples,

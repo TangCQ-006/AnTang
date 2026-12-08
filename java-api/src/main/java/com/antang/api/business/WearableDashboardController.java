@@ -30,4 +30,13 @@ public class WearableDashboardController {
         internalToken.require(token);
         return dashboard.read(patient, start, end);
     }
+
+    @GetMapping("/internal/business/wearable-profile")
+    public WearableDashboardService.ProfileObservations profile(
+            @RequestHeader("X-Internal-Token") String token,
+            @RequestHeader("X-Actor-Id") UUID patient,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime end) {
+        internalToken.require(token);
+        return dashboard.profileObservations(patient, end);
+    }
 }
