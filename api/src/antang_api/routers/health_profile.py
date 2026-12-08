@@ -123,6 +123,18 @@ class _JavaBeliefs(BaseModel):
     records: list[BeliefEventRecord]
 
 
+class _AssessmentRecord(BaseModel):
+    fear_behavior_percent: int
+    fear_worry_percent: int
+    gold_score: int | None
+    instrument: str
+    assessed_at: datetime
+
+
+class _LatestAssessment(BaseModel):
+    assessment: _AssessmentRecord | None
+
+
 @router.get("", response_model=HealthProfileResponse)
 async def get_health_profile(
     user: Annotated[User, Depends(get_patient_user)],
@@ -517,7 +529,9 @@ async def get_psychosocial_instrument(
     return _instrument_response(current_instrument())
 
 
-def _psychosocial_response(row: PsychosocialAssessment) -> PsychosocialProfileResponse:
+def _psychosocial_response(
+    row: PsychosocialAssessment | _AssessmentRecord,
+) -> PsychosocialProfileResponse:
     profile = PsychosocialProfile(
         fear_behavior_percent=row.fear_behavior_percent,
         fear_worry_percent=row.fear_worry_percent,
@@ -543,6 +557,16 @@ async def get_psychosocial_assessment(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PsychosocialProfileResponse | None:
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "GET", "psychosocial-assessment", _LatestAssessment, actor_id=user.id
+        )
+        assert result is not None
+        return (
+            _psychosocial_response(result.assessment)
+            if result.assessment is not None
+            else None
+        )
     row = await read_latest_assessment_row(session, user.id)
     if row is None:
         return None
@@ -559,6 +583,24 @@ async def record_psychosocial_assessment(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PsychosocialProfileResponse:
+    if settings.java_business_enabled:
+        instrument = current_instrument()
+        result = await java_business_call(
+            "POST",
+            "psychosocial-assessment",
+            _AssessmentRecord,
+            actor_id=user.id,
+            body={
+                **request.model_dump(mode="json"),
+                "questions": [
+                    {"id": q.id, "kind": q.kind, "text": q.text}
+                    for q in instrument.questions
+                ],
+                "allowed_values": [option.value for option in instrument.options],
+            },
+        )
+        assert result is not None
+        return _psychosocial_response(result)
     if request.answers is not None:
         # 百分比由服务端按当前题库算：换量表只改服务端，装过的包不用动。
         answer_ids = [answer.id for answer in request.answers]

@@ -48,7 +48,7 @@ async def java_business_call[T: BaseModel](
                 json=body,
                 params=params,
             )
-        if response.status_code in (401, 403, 404, 409, 429):
+        if response.status_code in (401, 403, 404, 409, 422, 429):
             error = _BusinessError.model_validate_json(response.content)
             raise HTTPException(
                 response.status_code,

@@ -132,7 +132,9 @@ async def read_wearable_dashboard(
         data,
         device,
     ) in result:
-        summary = sources.setdefault(source_package, _Source(latest_observed_at=end_time))
+        summary = sources.setdefault(
+            source_package, _Source(latest_observed_at=end_time)
+        )
         if end_time >= summary.latest_observed_at:
             summary.latest_observed_at = end_time
             if device is not None:
