@@ -3,9 +3,10 @@ import json
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
+from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,7 @@ from antang_api.health_profile.types import (
     WearableDailySummary,
     WearableObservationSnapshot,
 )
+from antang_api.java_business import java_business_call
 from antang_api.models import (
     WearableImport,
     WearableObservation,
@@ -29,10 +31,15 @@ from antang_api.schemas.health_profile import (
     WearableImportResponse,
     WearableRecord,
 )
+from antang_api.settings import settings
 
 _PROVIDER = "health_connect"
 _ZEPP_SOURCE_PACKAGE = "com.huami.watch.hmwatchmanager"
 _TWO_DECIMALS = Decimal("0.01")
+
+
+class _DailySummaries(BaseModel):
+    summaries: list[WearableDailySummary]
 
 
 async def process_wearable_import(
@@ -310,6 +317,23 @@ async def read_wearable_daily_summaries(
     """用确定性代码汇总最多 31 天的数据；结果可以从原记录重算。"""
 
     _validate_read_range(record_types, start, end)
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "POST",
+            "wearable-daily-summary",
+            _DailySummaries,
+            actor_id=user_id,
+            body={
+                "record_types": list(
+                    dict.fromkeys(kind.value for kind in record_types)
+                ),
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+            },
+            fallback_on_unavailable=True,
+        )
+        if result is not None:
+            return result.summaries
     # 分钟级心率一个月会自然超过 5,000 条。汇总不能复用详情查询的
     # limit，否则会悄悄拿最近一小段冒充整段时间。这里读取完整窗口，
     # 但只把按日聚合后的结果交给模型。
