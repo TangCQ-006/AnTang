@@ -110,6 +110,14 @@ public class HealthProfileController {
         return decisions.confirm(patient, cardId, request.clientActionId());
     }
 
+    @PostMapping("/internal/business/health-profile/cards/{cardId}/{unit:kg|jin}")
+    public ProfileCardDecisions.Decision chooseWeightUnit(
+            @RequestHeader("X-Internal-Token") String token, @RequestHeader("X-Actor-Id") UUID patient,
+            @PathVariable UUID cardId, @PathVariable String unit, @Valid @RequestBody CardAction request) {
+        internalToken.require(token);
+        return decisions.chooseWeightUnit(patient, cardId, request.clientActionId(), unit);
+    }
+
     private Card card(ResultSet row, int index) throws SQLException {
         String question = row.getString("question");
         if (question == null) {

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -43,6 +44,11 @@ public class ProfileCardDecisions {
         return decide(patient, cardId, actionId, ACCEPT);
     }
 
+    @Transactional
+    public Decision chooseWeightUnit(UUID patient, UUID cardId, UUID actionId, String unit) {
+        return decide(patient, cardId, actionId, unit);
+    }
+
     private Decision decide(UUID patient, UUID cardId, UUID actionId, String decision) {
         // Use the same lock order for card decisions and manual profile changes.
         List<String> profiles = jdbc.queryForList(
@@ -53,7 +59,7 @@ public class ProfileCardDecisions {
         String hash = actionHash(cardId, decision);
         var previousAction = saved("""
                 SELECT id, status, mode, decision, client_action_hash, target_type, target_id,
-                       field_name, operation, expected_revision, proposed_value
+                       field_name, operation, expected_revision, proposed_value, clarification_reason
                 FROM health_profile_changes WHERE user_id = ? AND decision_client_action_id = ?
                 """, patient, actionId);
         if (previousAction != null) {
@@ -62,7 +68,7 @@ public class ProfileCardDecisions {
         }
         var card = saved("""
                 SELECT id, status, mode, decision, client_action_hash, target_type, target_id,
-                       field_name, operation, expected_revision, proposed_value
+                       field_name, operation, expected_revision, proposed_value, clarification_reason
                 FROM health_profile_changes WHERE user_id = ? AND id = ? FOR UPDATE
                 """, patient, cardId);
         if (card == null) {
@@ -80,12 +86,15 @@ public class ProfileCardDecisions {
             save(patient, cardId, actionId, hash, decision, "rejected", "null", now, null);
             return new Decision(cardId, "rejected");
         }
+        if (!ACCEPT.equals(decision)) {
+            return applyWeightChoice(patient, card, actionId, decision, hash, storedJson(profiles.get(0)), now);
+        }
         if (!"confirmation".equals(card.mode()) || card.proposedValue() == null) {
-            throw new BusinessError(HttpStatus.UNPROCESSABLE_ENTITY, "invalid_profile_card_answer");
+            throw invalidAnswer();
         }
         JsonNode proposed = storedJson(card.proposedValue());
         if (!proposed.isObject()) {
-            throw new BusinessError(HttpStatus.UNPROCESSABLE_ENTITY, "invalid_profile_card_answer");
+            throw invalidAnswer();
         }
         Applied applied = "personal_profile".equals(card.targetType())
                 ? applyPersonal(patient, card, proposed, storedJson(profiles.get(0)), now)
@@ -96,6 +105,52 @@ public class ProfileCardDecisions {
             supersede(patient, card, applied.targetId(), now);
         }
         return new Decision(cardId, status);
+    }
+
+    private Decision applyWeightChoice(UUID patient, SavedDecision card, UUID actionId, String unit, String hash,
+                                       JsonNode revisions, OffsetDateTime now) {
+        if (!"clarification".equals(card.mode()) || !"personal_profile".equals(card.targetType())
+                || !"weight_kg".equals(card.fieldName()) || !"set".equals(card.operation())
+                || !"missing_unit".equals(card.clarificationReason()) || card.proposedValue() == null) {
+            throw invalidAnswer();
+        }
+        JsonNode source = storedJson(card.proposedValue()).path("source_value");
+        if (source.isNull() || source.isMissingNode()) {
+            throw invalidAnswer();
+        }
+        int revision = revisions.path("weight_kg").asInt(0);
+        if (!Objects.equals(revision, card.expectedRevision())) {
+            var selection = json.createObjectNode().put("unit", unit);
+            selection.set("value", source);
+            save(patient, card.id(), actionId, hash, unit, CONFLICTED, selection.toString(), now, null);
+            return new Decision(card.id(), CONFLICTED);
+        }
+        BigDecimal original;
+        try {
+            original = new BigDecimal(source.asText().strip().replace("_", ""));
+        } catch (NumberFormatException error) {
+            throw invalidAnswer();
+        }
+        boolean jin = "jin".equals(unit);
+        BigDecimal minimum = new BigDecimal(jin ? "0.01" : "0.005");
+        BigDecimal maximum = new BigDecimal(jin ? "19999.98" : "9999.99");
+        if (original.compareTo(minimum) < 0 || original.compareTo(maximum) > 0) {
+            throw invalidAnswer();
+        }
+        BigDecimal kilograms = jin ? original.multiply(new BigDecimal("0.5")) : original;
+        BigDecimal normalized = kilograms.setScale(2, RoundingMode.HALF_UP);
+        int nextRevision = revision + 1;
+        writePersonal(patient, "weight_kg", normalized, nextRevision, now);
+        var answer = json.createObjectNode().put("value", normalized.toPlainString())
+                .put("canonical_unit", "kg").put("source_value", original.toString()).put("source_unit", unit);
+        save(patient, card.id(), actionId, hash, unit, "applied", answer.toString(), now,
+                new Applied(null, nextRevision));
+        supersede(patient, card, null, now);
+        return new Decision(card.id(), "applied");
+    }
+
+    private static BusinessError invalidAnswer() {
+        return new BusinessError(HttpStatus.UNPROCESSABLE_ENTITY, "invalid_profile_card_answer");
     }
 
     private Applied applyPersonal(UUID patient, SavedDecision card, JsonNode proposed, JsonNode revisions,
@@ -134,7 +189,12 @@ public class ProfileCardDecisions {
             };
         }
         int nextRevision = revision + 1;
-        // Only a field selected by the switch may be used as a column name.
+        writePersonal(patient, field, value, nextRevision, now);
+        return new Applied(null, nextRevision);
+    }
+
+    private void writePersonal(UUID patient, String field, Object value, int nextRevision, OffsetDateTime now) {
+        // Callers pass only an allowlisted profile column.
         jdbc.update("UPDATE personal_profiles SET " + field + " = ?, field_revisions = "
                         + "jsonb_set(field_revisions, ARRAY[CAST(? AS text)], to_jsonb(CAST(? AS integer))), "
                         + "revision = revision + 1, updated_at = ? WHERE user_id = ?",
@@ -143,7 +203,6 @@ public class ProfileCardDecisions {
             jdbc.update("UPDATE personal_profiles SET age_as_of_date = ? WHERE user_id = ?",
                     value == null ? null : now.toLocalDate(), patient);
         }
-        return new Applied(null, nextRevision);
     }
 
     private Applied applyFact(UUID patient, SavedDecision card, JsonNode proposed, OffsetDateTime now) {
@@ -246,7 +305,8 @@ public class ProfileCardDecisions {
                 row.getObject("id", UUID.class), row.getString("status"), row.getString("mode"),
                 row.getString("decision"), row.getString("client_action_hash"), row.getString("target_type"),
                 row.getObject("target_id", UUID.class), row.getString("field_name"), row.getString("operation"),
-                row.getObject("expected_revision", Integer.class), row.getString("proposed_value")), patient, id);
+                row.getObject("expected_revision", Integer.class), row.getString("proposed_value"),
+                row.getString("clarification_reason")), patient, id);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -263,7 +323,7 @@ public class ProfileCardDecisions {
 
     private record SavedDecision(UUID id, String status, String mode, String decision, String actionHash,
                                  String targetType, UUID targetId, String fieldName, String operation,
-                                 Integer expectedRevision, String proposedValue) {
+                                 Integer expectedRevision, String proposedValue, String clarificationReason) {
         boolean matches(String expectedDecision, String hash) {
             return actionHash == null ? expectedDecision.equals(decision) : actionHash.equals(hash);
         }

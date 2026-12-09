@@ -345,7 +345,7 @@ async def _submit_java_card_decision(
     user_id: UUID,
     card_id: UUID,
     client_action_id: UUID,
-    decision: Literal["accept", "reject"],
+    decision: Literal["accept", "reject", "kg", "jin"],
     *,
     legacy: bool = False,
 ) -> ProfileCardDecisionResponse | JSONResponse:
@@ -384,7 +384,7 @@ async def answer_card(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ProfileCardDecisionResponse | JSONResponse:
-    if settings.java_business_enabled and request.option_id in ("accept", "reject"):
+    if settings.java_business_enabled and request.option_id is not None:
         return await _submit_java_card_decision(
             user.id, card_id, request.client_action_id, request.option_id
         )

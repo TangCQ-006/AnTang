@@ -291,8 +291,17 @@ async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
         }
 
 
-@pytest.mark.parametrize(("route", "field"), [("answer", "option_id"), ("decision", "decision")])
-@pytest.mark.parametrize(("option", "success"), [("accept", "applied"), ("reject", "rejected")])
+@pytest.mark.parametrize(
+    ("route", "field", "option", "success"),
+    [
+        ("answer", "option_id", "accept", "applied"),
+        ("answer", "option_id", "reject", "rejected"),
+        ("answer", "option_id", "kg", "applied"),
+        ("answer", "option_id", "jin", "applied"),
+        ("decision", "decision", "accept", "applied"),
+        ("decision", "decision", "reject", "rejected"),
+    ],
+)
 async def test_profile_card_decision_keeps_public_status_codes(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch, route: str, field: str,
     option: str, success: str,
