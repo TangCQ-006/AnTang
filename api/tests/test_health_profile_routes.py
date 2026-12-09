@@ -292,8 +292,10 @@ async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
 
 
 @pytest.mark.parametrize(("route", "field"), [("answer", "option_id"), ("decision", "decision")])
-async def test_reject_profile_card_keeps_public_status_codes(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, route: str, field: str
+@pytest.mark.parametrize(("option", "success"), [("accept", "applied"), ("reject", "rejected")])
+async def test_profile_card_decision_keeps_public_status_codes(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, route: str, field: str,
+    option: str, success: str,
 ) -> None:
     registered = await client.post(
         "/api/v1/auth/register",
@@ -311,35 +313,47 @@ async def test_reject_profile_card_keeps_public_status_codes(
     monkeypatch.setattr(settings, "java_api_base_url", "http://java.test")
     outcomes = iter(
         [
-            httpx.Response(200, json={"card_id": card_id, "status": "rejected"}),
+            httpx.Response(200, json={"card_id": card_id, "status": success}),
             httpx.Response(200, json={"card_id": card_id, "status": "conflicted"}),
             httpx.Response(404, json={"detail": "档案卡片不存在"}),
+            httpx.Response(422, json={"detail": "invalid_profile_card_answer"}),
         ]
     )
 
-    def reject(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == f"/internal/business/health-profile/cards/{card_id}/reject"
+    def decide(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/internal/business/health-profile/cards/{card_id}/{option}"
         assert request.headers["X-Actor-Id"] == auth["user"]["id"]
         assert json.loads(request.content) == {"client_action_id": action_id}
         return next(outcomes)
 
     def mock_java_client(**kwargs: object) -> AsyncClient:
         assert kwargs == {"trust_env": False}
-        return AsyncClient(transport=httpx.MockTransport(reject))
+        return AsyncClient(transport=httpx.MockTransport(decide))
 
     monkeypatch.setattr("antang_api.java_business.httpx.AsyncClient", mock_java_client)
     for code, expected in (
-        (200, {"card_id": card_id, "status": "rejected"}),
+        (200, {"card_id": card_id, "status": success}),
         (409, {"card_id": card_id, "status": "conflicted"}),
         (404, {"detail": "档案卡片不存在"}),
     ):
         response = await client.post(
             f"/api/v1/health-profile/cards/{card_id}/{route}",
             headers=headers,
-            json={"client_action_id": action_id, field: "reject"},
+            json={"client_action_id": action_id, field: option},
         )
         assert response.status_code == code
         assert response.json() == expected
+    invalid = await client.post(
+        f"/api/v1/health-profile/cards/{card_id}/{route}",
+        headers=headers,
+        json={"client_action_id": action_id, field: option},
+    )
+    if route == "decision":
+        assert invalid.status_code == 409
+        assert invalid.json() == {"card_id": card_id, "status": "conflicted"}
+    else:
+        assert invalid.status_code == 422
+        assert invalid.json() == {"detail": {"code": "invalid_profile_card_answer"}}
 
 
 async def test_manual_personal_change_is_idempotent_and_revision_checked(

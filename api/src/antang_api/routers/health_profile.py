@@ -341,16 +341,32 @@ async def change_health_profile(
     )
 
 
-async def _reject_profile_card(
-    user_id: UUID, card_id: UUID, client_action_id: UUID
+async def _submit_java_card_decision(
+    user_id: UUID,
+    card_id: UUID,
+    client_action_id: UUID,
+    decision: Literal["accept", "reject"],
+    *,
+    legacy: bool = False,
 ) -> ProfileCardDecisionResponse | JSONResponse:
-    result = await java_business_call(
-        "POST",
-        f"health-profile/cards/{card_id}/reject",
-        ProfileCardDecisionResponse,
-        actor_id=user_id,
-        body={"client_action_id": str(client_action_id)},
-    )
+    try:
+        result = await java_business_call(
+            "POST",
+            f"health-profile/cards/{card_id}/{decision}",
+            ProfileCardDecisionResponse,
+            actor_id=user_id,
+            body={"client_action_id": str(client_action_id)},
+        )
+    except HTTPException as error:
+        if error.status_code != 422:
+            raise
+        if not legacy:
+            raise HTTPException(
+                status_code=422, detail={"code": "invalid_profile_card_answer"}
+            ) from error
+        result = ProfileCardDecisionResponse(
+            card_id=card_id, status=ProfileChangeStatus.CONFLICTED
+        )
     assert result is not None
     if result.status is ProfileChangeStatus.CONFLICTED:
         return JSONResponse(status_code=409, content=result.model_dump(mode="json"))
@@ -368,8 +384,10 @@ async def answer_card(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ProfileCardDecisionResponse | JSONResponse:
-    if settings.java_business_enabled and request.option_id == "reject":
-        return await _reject_profile_card(user.id, card_id, request.client_action_id)
+    if settings.java_business_enabled and request.option_id in ("accept", "reject"):
+        return await _submit_java_card_decision(
+            user.id, card_id, request.client_action_id, request.option_id
+        )
     try:
         card_status = await answer_profile_card(
             session,
@@ -428,8 +446,10 @@ async def decide_card(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ProfileCardDecisionResponse | JSONResponse:
-    if settings.java_business_enabled and request.decision == "reject":
-        return await _reject_profile_card(user.id, card_id, request.client_action_id)
+    if settings.java_business_enabled:
+        return await _submit_java_card_decision(
+            user.id, card_id, request.client_action_id, request.decision, legacy=True
+        )
     try:
         card_status = await decide_profile_card(
             session,

@@ -97,9 +97,17 @@ public class HealthProfileController {
     @PostMapping("/internal/business/health-profile/cards/{cardId}/reject")
     public ProfileCardDecisions.Decision rejectCard(
             @RequestHeader("X-Internal-Token") String token, @RequestHeader("X-Actor-Id") UUID patient,
-            @PathVariable UUID cardId, @Valid @RequestBody Rejection request) {
+            @PathVariable UUID cardId, @Valid @RequestBody CardAction request) {
         internalToken.require(token);
         return decisions.reject(patient, cardId, request.clientActionId());
+    }
+
+    @PostMapping("/internal/business/health-profile/cards/{cardId}/accept")
+    public ProfileCardDecisions.Decision confirmCard(
+            @RequestHeader("X-Internal-Token") String token, @RequestHeader("X-Actor-Id") UUID patient,
+            @PathVariable UUID cardId, @Valid @RequestBody CardAction request) {
+        internalToken.require(token);
+        return decisions.confirm(patient, cardId, request.clientActionId());
     }
 
     private Card card(ResultSet row, int index) throws SQLException {
@@ -167,5 +175,5 @@ public class HealthProfileController {
                        JsonNode proposedValue, List<Option> options, boolean allowCustomInput,
                        String customInputPlaceholder, OffsetDateTime createdAt) {}
     public record Option(String id, String label, Map<String, Object> value) {}
-    public record Rejection(@NotNull UUID clientActionId) {}
+    public record CardAction(@NotNull UUID clientActionId) {}
 }
