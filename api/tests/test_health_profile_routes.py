@@ -150,7 +150,7 @@ async def test_health_profile_reads_java_snapshot_with_the_public_response_shape
 
 
 async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
-    db_session: AsyncSession,
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async for client in _client(db_session):
         registered = await client.post(
@@ -220,6 +220,34 @@ async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
             ("reject", "暂不写入"),
         ]
         assert card["allow_custom_input"] is True
+
+        with monkeypatch.context() as java:
+            java.setattr(settings, "java_business_enabled", True)
+            java.setattr(settings, "java_api_base_url", "http://java.test")
+            delivered = {**card, "question": "请确认体重的单位"}
+            patient_id = str(user.id)
+            calls: list[str] = []
+
+            def read_cards(request: httpx.Request) -> httpx.Response:
+                calls.append(request.url.path)
+                assert request.headers["X-Actor-Id"] == patient_id
+                assert request.url.params["limit"] == "1"
+                if len(calls) == 1:
+                    return httpx.Response(200, json={"cards": [delivered]})
+                return httpx.Response(503)
+
+            def mock_java_client(**kwargs: object) -> AsyncClient:
+                assert kwargs == {"trust_env": False}
+                return AsyncClient(transport=httpx.MockTransport(read_cards))
+
+            java.setattr("antang_api.java_business.httpx.AsyncClient", mock_java_client)
+            for expected in (delivered, card):
+                response = await client.get(
+                    "/api/v1/health-profile/cards", headers=headers, params={"limit": 1}
+                )
+                assert response.status_code == 200
+                assert response.json() == {"cards": [expected]}
+            assert calls == ["/internal/business/health-profile/cards"] * 2
 
         legacy_conflict = await client.post(
             f"/api/v1/health-profile/cards/{card['id']}/decision",

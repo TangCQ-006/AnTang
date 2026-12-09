@@ -6,10 +6,16 @@ import com.antang.api.security.InternalToken;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataRetrievalFailureException;
@@ -50,7 +56,7 @@ public class HealthProfileController {
                 """, (row, index) -> new PersonalProfile(row.getString("sex"), row.getObject("age_years", Integer.class),
                 row.getObject("age_as_of_date", LocalDate.class), row.getBigDecimal("height_cm"),
                 row.getBigDecimal("weight_kg"), row.getString("resident_area"), row.getString("schedule_type"),
-                row.getString("occupation"), row.getInt("revision"), revisions(row.getString("field_revisions")),
+                row.getString("occupation"), row.getInt("revision"), readJson(row.getString("field_revisions")),
                 row.getObject("updated_at", OffsetDateTime.class)), patient);
         List<HealthFact> facts = jdbc.query("""
                 SELECT id, fact_type, statement, assertion, temporal_status, effective_start, effective_end,
@@ -66,11 +72,70 @@ public class HealthProfileController {
         return new Profile(personal, facts, devices.wearableLatest(), devices.heartRateTrend());
     }
 
-    private JsonNode revisions(String value) {
+    @GetMapping("/internal/business/health-profile/cards")
+    public Cards cards(@RequestHeader("X-Internal-Token") String token, @RequestHeader("X-Actor-Id") UUID patient,
+                       @RequestParam(defaultValue = "50") @Min(1) @Max(50) int limit) {
+        internalToken.require(token);
+        List<Card> pending = jdbc.query("""
+                SELECT id, mode, target_type, field_name, operation, question,
+                       proposed_value, clarification_reason, created_at
+                FROM health_profile_changes
+                WHERE user_id = ? AND status = 'pending'
+                ORDER BY created_at, id
+                LIMIT ?
+                """, this::card, patient, limit);
+        return new Cards(pending);
+    }
+
+    private Card card(ResultSet row, int index) throws SQLException {
+        String question = row.getString("question");
+        if (question == null) {
+            throw new DataRetrievalFailureException("Pending profile change has no question");
+        }
+        String mode = row.getString("mode");
+        String target = row.getString("target_type");
+        String field = row.getString("field_name");
+        String operation = row.getString("operation");
+        JsonNode proposed = readJson(row.getString("proposed_value"));
+        JsonNode sourceValue = proposed == null ? null : proposed.get("source_value");
+        List<Option> options = new ArrayList<>();
+        if ("confirmation".equals(mode)) {
+            options.add(new Option("accept", "是，确认写入", null));
+        } else if ("personal_profile".equals(target) && "weight_kg".equals(field)
+                && "missing_unit".equals(row.getString("clarification_reason"))
+                && sourceValue != null && !sourceValue.isNull()) {
+            options.add(new Option("kg", sourceValue.asText() + " 公斤",
+                    Map.of("value", sourceValue, "unit", "kg")));
+            options.add(new Option("jin", sourceValue.asText() + " 斤",
+                    Map.of("value", sourceValue, "unit", "jin")));
+        }
+        options.add(new Option("reject", "暂不写入", null));
+        boolean custom = !"clear".equals(operation) && !"retract".equals(operation);
+        return new Card(row.getObject("id", UUID.class), mode, target, field, operation, question,
+                proposed, options, custom, custom ? placeholder(target, field) : null,
+                row.getObject("created_at", OffsetDateTime.class));
+    }
+
+    private static String placeholder(String target, String field) {
+        if (!"personal_profile".equals(target)) {
+            return "请补充这条健康情况";
+        }
+        return switch (field) {
+            case "age_years" -> "例如：25 岁";
+            case "height_cm" -> "例如：1.68 米";
+            case "weight_kg" -> "例如：65 公斤";
+            default -> "请输入正确内容";
+        };
+    }
+
+    private JsonNode readJson(String value) {
+        if (value == null) {
+            return null;
+        }
         try {
             return json.readTree(value);
         } catch (JsonProcessingException error) {
-            throw new DataRetrievalFailureException("Invalid health profile revisions");
+            throw new DataRetrievalFailureException("Invalid health profile JSON");
         }
     }
 
@@ -82,4 +147,9 @@ public class HealthProfileController {
     public record HealthFact(UUID id, String factType, String statement, String assertion, String temporalStatus,
                              LocalDate effectiveStart, LocalDate effectiveEnd, int revision,
                              OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
+    public record Cards(List<Card> cards) {}
+    public record Card(UUID id, String kind, String targetType, String fieldName, String operation, String question,
+                       JsonNode proposedValue, List<Option> options, boolean allowCustomInput,
+                       String customInputPlaceholder, OffsetDateTime createdAt) {}
+    public record Option(String id, String label, Map<String, Object> value) {}
 }

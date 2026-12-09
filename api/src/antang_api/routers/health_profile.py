@@ -240,6 +240,17 @@ async def get_profile_cards(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=50)] = 50,
 ) -> ProfileCardsResponse:
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "GET",
+            "health-profile/cards",
+            ProfileCardsResponse,
+            actor_id=user.id,
+            params={"limit": limit},
+            fallback_on_unavailable=True,
+        )
+        if result is not None:
+            return result
     changes = list(
         await session.scalars(
             select(HealthProfileChange)
