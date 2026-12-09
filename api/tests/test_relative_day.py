@@ -63,3 +63,5 @@ def test_describe_today_warns_about_the_night_window() -> None:
     assert "熬夜" in late
     assert "2026-10-19" in late
     assert "熬夜" not in daytime
+    assert "用户口中的「今天」" in late
+    assert "用户口中的「今天」" in daytime
