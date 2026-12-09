@@ -1,4 +1,41 @@
-/target/
-/data/
-/.idea/
-*.iml
+.env
+.env.*
+!.env.example
+
+node_modules/
+.expo/
+dist/
+build/
+coverage/
+htmlcov/
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+*.pyc
+*.egg-info/
+.coverage
+
+.DS_Store
+*.log
+.idea/
+
+*.apk
+*.aab
+apps/mobile/local-preview.json
+
+# Word temp files
+~$*
+
+# Build artifacts
+artifacts/
+
+# IDE / tools
+.codex/
+
+*.docx
+
+# Local meeting handouts are not source deliverables.
+docs/meetings/
