@@ -298,6 +298,7 @@ async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
         ("answer", "option_id", "reject", "rejected"),
         ("answer", "option_id", "kg", "applied"),
         ("answer", "option_id", "jin", "applied"),
+        ("answer", "custom_answer", "custom-fact", "applied"),
         ("decision", "decision", "accept", "applied"),
         ("decision", "decision", "reject", "rejected"),
     ],
@@ -318,6 +319,8 @@ async def test_profile_card_decision_keeps_public_status_codes(
     auth = registered.json()
     headers = {"Authorization": f"Bearer {auth['access_token']}"}
     card_id, action_id = str(uuid4()), str(uuid4())
+    answer = {"statement": "对青霉素过敏", "assertion": "present", "temporal_status": "current"}
+    submitted = {"custom_answer": answer} if option == "custom-fact" else {}
     monkeypatch.setattr(settings, "java_business_enabled", True)
     monkeypatch.setattr(settings, "java_api_base_url", "http://java.test")
     outcomes = iter(
@@ -332,7 +335,7 @@ async def test_profile_card_decision_keeps_public_status_codes(
     def decide(request: httpx.Request) -> httpx.Response:
         assert request.url.path == f"/internal/business/health-profile/cards/{card_id}/{option}"
         assert request.headers["X-Actor-Id"] == auth["user"]["id"]
-        assert json.loads(request.content) == {"client_action_id": action_id}
+        assert json.loads(request.content) == {"client_action_id": action_id, **submitted}
         return next(outcomes)
 
     def mock_java_client(**kwargs: object) -> AsyncClient:
@@ -340,6 +343,7 @@ async def test_profile_card_decision_keeps_public_status_codes(
         return AsyncClient(transport=httpx.MockTransport(decide))
 
     monkeypatch.setattr("antang_api.java_business.httpx.AsyncClient", mock_java_client)
+    body = {"client_action_id": action_id, field: answer if submitted else option}
     for code, expected in (
         (200, {"card_id": card_id, "status": success}),
         (409, {"card_id": card_id, "status": "conflicted"}),
@@ -348,14 +352,14 @@ async def test_profile_card_decision_keeps_public_status_codes(
         response = await client.post(
             f"/api/v1/health-profile/cards/{card_id}/{route}",
             headers=headers,
-            json={"client_action_id": action_id, field: option},
+            json=body,
         )
         assert response.status_code == code
         assert response.json() == expected
     invalid = await client.post(
         f"/api/v1/health-profile/cards/{card_id}/{route}",
         headers=headers,
-        json={"client_action_id": action_id, field: option},
+        json=body,
     )
     if route == "decision":
         assert invalid.status_code == 409

@@ -81,6 +81,7 @@ from antang_api.schemas.health_profile import (
     BeliefEventResponse,
     BeliefNodeResponse,
     FearSummaryResponse,
+    HealthFactCardCustomAnswer,
     HealthConnectRecordIdsResponse,
     HealthProfileChangeRequest,
     HealthProfileChangeResponse,
@@ -345,17 +346,21 @@ async def _submit_java_card_decision(
     user_id: UUID,
     card_id: UUID,
     client_action_id: UUID,
-    decision: Literal["accept", "reject", "kg", "jin"],
+    decision: Literal["accept", "reject", "kg", "jin", "custom-fact"],
     *,
     legacy: bool = False,
+    custom_answer: HealthFactCardCustomAnswer | None = None,
 ) -> ProfileCardDecisionResponse | JSONResponse:
+    body: dict[str, object] = {"client_action_id": str(client_action_id)}
+    if custom_answer is not None:
+        body["custom_answer"] = custom_answer.model_dump(mode="json")
     try:
         result = await java_business_call(
             "POST",
             f"health-profile/cards/{card_id}/{decision}",
             ProfileCardDecisionResponse,
             actor_id=user_id,
-            body={"client_action_id": str(client_action_id)},
+            body=body,
         )
     except HTTPException as error:
         if error.status_code != 422:
@@ -387,6 +392,16 @@ async def answer_card(
     if settings.java_business_enabled and request.option_id is not None:
         return await _submit_java_card_decision(
             user.id, card_id, request.client_action_id, request.option_id
+        )
+    if settings.java_business_enabled and isinstance(
+        request.custom_answer, HealthFactCardCustomAnswer
+    ):
+        return await _submit_java_card_decision(
+            user.id,
+            card_id,
+            request.client_action_id,
+            "custom-fact",
+            custom_answer=request.custom_answer,
         )
     try:
         card_status = await answer_profile_card(

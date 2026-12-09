@@ -1,8 +1,13 @@
 package com.antang.api.business;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ProfileCardDecisions {
     private static final String ACCEPT = "accept";
     private static final String REJECT = "reject";
+    private static final String CUSTOM = "custom";
     private static final String CONFLICTED = "conflicted";
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -36,27 +42,38 @@ public class ProfileCardDecisions {
 
     @Transactional
     public Decision reject(UUID patient, UUID cardId, UUID actionId) {
-        return decide(patient, cardId, actionId, REJECT);
+        return decide(patient, cardId, actionId, REJECT, null);
     }
 
     @Transactional
     public Decision confirm(UUID patient, UUID cardId, UUID actionId) {
-        return decide(patient, cardId, actionId, ACCEPT);
+        return decide(patient, cardId, actionId, ACCEPT, null);
     }
 
     @Transactional
     public Decision chooseWeightUnit(UUID patient, UUID cardId, UUID actionId, String unit) {
-        return decide(patient, cardId, actionId, unit);
+        return decide(patient, cardId, actionId, unit, null);
     }
 
-    private Decision decide(UUID patient, UUID cardId, UUID actionId, String decision) {
+    @Transactional
+    public Decision answerHealthFact(UUID patient, UUID cardId, UUID actionId, FactAnswer answer) {
+        String statement = answer.statement();
+        if (statement.codePointCount(0, statement.length()) > 2000) {
+            throw invalidAnswer();
+        }
+        var custom = json.createObjectNode().put("assertion", answer.assertion()).put("statement", statement)
+                .put("temporal_status", answer.temporalStatus());
+        return decide(patient, cardId, actionId, CUSTOM, custom);
+    }
+
+    private Decision decide(UUID patient, UUID cardId, UUID actionId, String decision, ObjectNode custom) {
         // Use the same lock order for card decisions and manual profile changes.
         List<String> profiles = jdbc.queryForList(
                 "SELECT field_revisions FROM personal_profiles WHERE user_id = ? FOR UPDATE", String.class, patient);
         if (profiles.isEmpty()) {
             throw new DataRetrievalFailureException("Personal profile row is missing");
         }
-        String hash = actionHash(cardId, decision);
+        String hash = actionHash(cardId, decision, custom);
         var previousAction = saved("""
                 SELECT id, status, mode, decision, client_action_hash, target_type, target_id,
                        field_name, operation, expected_revision, proposed_value, clarification_reason
@@ -86,6 +103,9 @@ public class ProfileCardDecisions {
             save(patient, cardId, actionId, hash, decision, "rejected", "null", now, null);
             return new Decision(cardId, "rejected");
         }
+        if (CUSTOM.equals(decision)) {
+            return applyFactAnswer(patient, card, actionId, hash, custom, now);
+        }
         if (!ACCEPT.equals(decision)) {
             return applyWeightChoice(patient, card, actionId, decision, hash, storedJson(profiles.get(0)), now);
         }
@@ -105,6 +125,25 @@ public class ProfileCardDecisions {
             supersede(patient, card, applied.targetId(), now);
         }
         return new Decision(cardId, status);
+    }
+
+    private Decision applyFactAnswer(UUID patient, SavedDecision card, UUID actionId, String hash,
+                                     ObjectNode custom, OffsetDateTime now) {
+        boolean add = "add".equals(card.operation()) && card.targetId() == null;
+        boolean update = "update".equals(card.operation()) && card.targetId() != null;
+        if (!"health_fact".equals(card.targetType()) || (!add && !update)) {
+            throw invalidAnswer();
+        }
+        var proposal = custom.deepCopy().put("fact_type", card.fieldName())
+                .putNull("effective_start").putNull("effective_end");
+        Applied applied = applyFact(patient, card, proposal, now);
+        String status = applied == null ? CONFLICTED : "applied";
+        save(patient, card.id(), actionId, hash, CUSTOM, status,
+                (applied == null ? custom : proposal).toString(), now, applied);
+        if (applied != null) {
+            supersede(patient, card, applied.targetId(), now);
+        }
+        return new Decision(card.id(), status);
     }
 
     private Decision applyWeightChoice(UUID patient, SavedDecision card, UUID actionId, String unit, String hash,
@@ -310,12 +349,18 @@ public class ProfileCardDecisions {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private static String actionHash(UUID cardId, String decision) {
-        // The payload is sorted and compact so existing client action records remain replayable.
-        String payload = "{\"card_id\":\"" + cardId + "\",\"custom\":null,\"kind\":\"card\",\"option\":\"" + decision + "\"}";
+    private String actionHash(UUID cardId, String decision, ObjectNode custom) {
+        // Match the compact, sorted JSON used by previously saved decisions.
+        var payload = json.createObjectNode().put("card_id", cardId.toString());
+        payload.set("custom", custom);
+        payload.put("kind", "card").put("option", custom == null ? decision : null);
         try {
+            String encoded = json.writer().without(JsonWriteFeature.WRITE_HEX_UPPER_CASE.mappedFeature())
+                    .writeValueAsString(payload);
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(payload.getBytes(StandardCharsets.UTF_8)));
+                    .digest(encoded.getBytes(StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Could not encode the card decision", error);
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException("SHA-256 is unavailable", error);
         }
@@ -331,4 +376,7 @@ public class ProfileCardDecisions {
 
     private record Applied(UUID targetId, int revision) {}
     public record Decision(UUID cardId, String status) {}
+    public record FactAnswer(@NotBlank String statement,
+                             @NotNull @Pattern(regexp = "present|absent") String assertion,
+                             @NotNull @Pattern(regexp = "current|past|unknown") String temporalStatus) {}
 }

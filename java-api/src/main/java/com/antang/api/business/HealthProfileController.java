@@ -118,6 +118,14 @@ public class HealthProfileController {
         return decisions.chooseWeightUnit(patient, cardId, request.clientActionId(), unit);
     }
 
+    @PostMapping("/internal/business/health-profile/cards/{cardId}/custom-fact")
+    public ProfileCardDecisions.Decision answerHealthFact(
+            @RequestHeader("X-Internal-Token") String token, @RequestHeader("X-Actor-Id") UUID patient,
+            @PathVariable UUID cardId, @Valid @RequestBody FactCardAction request) {
+        internalToken.require(token);
+        return decisions.answerHealthFact(patient, cardId, request.clientActionId(), request.customAnswer());
+    }
+
     private Card card(ResultSet row, int index) throws SQLException {
         String question = row.getString("question");
         if (question == null) {
@@ -184,4 +192,6 @@ public class HealthProfileController {
                        String customInputPlaceholder, OffsetDateTime createdAt) {}
     public record Option(String id, String label, Map<String, Object> value) {}
     public record CardAction(@NotNull UUID clientActionId) {}
+    public record FactCardAction(@NotNull UUID clientActionId,
+                                 @NotNull @Valid ProfileCardDecisions.FactAnswer customAnswer) {}
 }
