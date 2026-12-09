@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
+import httpx
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -28,6 +30,7 @@ from antang_api.models import (
 )
 from antang_api.routers.auth import router as auth_router
 from antang_api.routers.health_profile import router as health_profile_router
+from antang_api.settings import settings
 
 
 async def _client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
@@ -96,6 +99,54 @@ async def test_registration_creates_profile_and_authenticated_profile_api(
         user = await db_session.get(User, auth["user"]["id"])
         assert user is not None
         assert await db_session.get(PersonalProfile, user.id) is not None
+
+
+async def test_health_profile_reads_java_snapshot_with_the_public_response_shape(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async for client in _client(db_session):
+        registration = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "consent_accepted": True,
+                "username": f"profile_{uuid4().hex[:12]}",
+                "password": "correct-password",
+            },
+        )
+        assert registration.status_code == 201
+        auth = registration.json()
+        headers = {"Authorization": f"Bearer {auth['access_token']}"}
+        profile = (await client.get("/api/v1/health-profile", headers=headers)).json()
+        java_profile = {
+            **profile,
+            "personal_profile": {
+                **profile["personal_profile"],
+                "height_cm": 168.25,
+                "field_revisions": {"height_cm": 1},
+            },
+        }
+        monkeypatch.setattr(settings, "java_business_enabled", True)
+        monkeypatch.setattr(settings, "java_api_base_url", "http://java.test")
+        calls: list[str] = []
+
+        def read_profile(request: httpx.Request) -> httpx.Response:
+            calls.append(request.url.path)
+            assert request.headers["X-Actor-Id"] == auth["user"]["id"]
+            assert request.url.params["end"]
+            return httpx.Response(200, json=java_profile)
+
+        def mock_java_client(**kwargs: object) -> AsyncClient:
+            assert kwargs == {"trust_env": False}
+            return AsyncClient(transport=httpx.MockTransport(read_profile))
+
+        monkeypatch.setattr("antang_api.java_business.httpx.AsyncClient", mock_java_client)
+        response = await client.get("/api/v1/health-profile", headers=headers)
+        assert calls == ["/internal/business/health-profile"]
+        assert response.status_code == 200
+        assert response.json() == {
+            **profile,
+            "personal_profile": {**profile["personal_profile"], "height_cm": "168.25"},
+        }
 
 
 async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
