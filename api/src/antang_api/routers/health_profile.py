@@ -341,6 +341,22 @@ async def change_health_profile(
     )
 
 
+async def _reject_profile_card(
+    user_id: UUID, card_id: UUID, client_action_id: UUID
+) -> ProfileCardDecisionResponse | JSONResponse:
+    result = await java_business_call(
+        "POST",
+        f"health-profile/cards/{card_id}/reject",
+        ProfileCardDecisionResponse,
+        actor_id=user_id,
+        body={"client_action_id": str(client_action_id)},
+    )
+    assert result is not None
+    if result.status is ProfileChangeStatus.CONFLICTED:
+        return JSONResponse(status_code=409, content=result.model_dump(mode="json"))
+    return result
+
+
 @router.post(
     "/cards/{card_id}/answer",
     response_model=ProfileCardDecisionResponse,
@@ -352,6 +368,8 @@ async def answer_card(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ProfileCardDecisionResponse | JSONResponse:
+    if settings.java_business_enabled and request.option_id == "reject":
+        return await _reject_profile_card(user.id, card_id, request.client_action_id)
     try:
         card_status = await answer_profile_card(
             session,
@@ -410,6 +428,8 @@ async def decide_card(
     user: Annotated[User, Depends(get_patient_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ProfileCardDecisionResponse | JSONResponse:
+    if settings.java_business_enabled and request.decision == "reject":
+        return await _reject_profile_card(user.id, card_id, request.client_action_id)
     try:
         card_status = await decide_profile_card(
             session,

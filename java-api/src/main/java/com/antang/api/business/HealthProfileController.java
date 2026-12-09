@@ -6,8 +6,10 @@ import com.antang.api.security.InternalToken;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -23,6 +25,9 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,13 +39,15 @@ public class HealthProfileController {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final WearableDashboardService wearable;
+    private final ProfileCardDecisions decisions;
 
     public HealthProfileController(InternalToken internalToken, JdbcTemplate jdbc, ObjectMapper json,
-                                   WearableDashboardService wearable) {
+                                   WearableDashboardService wearable, ProfileCardDecisions decisions) {
         this.internalToken = internalToken;
         this.jdbc = jdbc;
         this.json = json;
         this.wearable = wearable;
+        this.decisions = decisions;
     }
 
     @GetMapping("/internal/business/health-profile")
@@ -85,6 +92,14 @@ public class HealthProfileController {
                 LIMIT ?
                 """, this::card, patient, limit);
         return new Cards(pending);
+    }
+
+    @PostMapping("/internal/business/health-profile/cards/{cardId}/reject")
+    public ProfileCardDecisions.Decision rejectCard(
+            @RequestHeader("X-Internal-Token") String token, @RequestHeader("X-Actor-Id") UUID patient,
+            @PathVariable UUID cardId, @Valid @RequestBody Rejection request) {
+        internalToken.require(token);
+        return decisions.reject(patient, cardId, request.clientActionId());
     }
 
     private Card card(ResultSet row, int index) throws SQLException {
@@ -152,4 +167,5 @@ public class HealthProfileController {
                        JsonNode proposedValue, List<Option> options, boolean allowCustomInput,
                        String customInputPlaceholder, OffsetDateTime createdAt) {}
     public record Option(String id, String label, Map<String, Object> value) {}
+    public record Rejection(@NotNull UUID clientActionId) {}
 }

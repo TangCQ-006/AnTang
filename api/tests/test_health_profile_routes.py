@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
@@ -288,6 +289,57 @@ async def test_weight_clarification_card_returns_fixed_options_and_applies_jin(
             "source_value": "130",
             "source_unit": "jin",
         }
+
+
+@pytest.mark.parametrize(("route", "field"), [("answer", "option_id"), ("decision", "decision")])
+async def test_reject_profile_card_keeps_public_status_codes(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, route: str, field: str
+) -> None:
+    registered = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "consent_accepted": True,
+            "username": f"reject_{uuid4().hex[:12]}",
+            "password": "correct-password",
+        },
+    )
+    assert registered.status_code == 201
+    auth = registered.json()
+    headers = {"Authorization": f"Bearer {auth['access_token']}"}
+    card_id, action_id = str(uuid4()), str(uuid4())
+    monkeypatch.setattr(settings, "java_business_enabled", True)
+    monkeypatch.setattr(settings, "java_api_base_url", "http://java.test")
+    outcomes = iter(
+        [
+            httpx.Response(200, json={"card_id": card_id, "status": "rejected"}),
+            httpx.Response(200, json={"card_id": card_id, "status": "conflicted"}),
+            httpx.Response(404, json={"detail": "档案卡片不存在"}),
+        ]
+    )
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/internal/business/health-profile/cards/{card_id}/reject"
+        assert request.headers["X-Actor-Id"] == auth["user"]["id"]
+        assert json.loads(request.content) == {"client_action_id": action_id}
+        return next(outcomes)
+
+    def mock_java_client(**kwargs: object) -> AsyncClient:
+        assert kwargs == {"trust_env": False}
+        return AsyncClient(transport=httpx.MockTransport(reject))
+
+    monkeypatch.setattr("antang_api.java_business.httpx.AsyncClient", mock_java_client)
+    for code, expected in (
+        (200, {"card_id": card_id, "status": "rejected"}),
+        (409, {"card_id": card_id, "status": "conflicted"}),
+        (404, {"detail": "档案卡片不存在"}),
+    ):
+        response = await client.post(
+            f"/api/v1/health-profile/cards/{card_id}/{route}",
+            headers=headers,
+            json={"client_action_id": action_id, field: "reject"},
+        )
+        assert response.status_code == code
+        assert response.json() == expected
 
 
 async def test_manual_personal_change_is_idempotent_and_revision_checked(
