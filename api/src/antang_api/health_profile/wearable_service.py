@@ -42,6 +42,14 @@ class _DailySummaries(BaseModel):
     summaries: list[WearableDailySummary]
 
 
+class _Observations(BaseModel):
+    observations: list[WearableObservationSnapshot]
+
+
+class _ObservationDetail(BaseModel):
+    observation: WearableObservationSnapshot | None
+
+
 async def process_wearable_import(
     session: AsyncSession,
     *,
@@ -201,14 +209,31 @@ async def read_latest_wearable_observations(
 ) -> list[WearableObservationSnapshot]:
     """每种类型最多返回一条最新有效观测。"""
 
+    if record_types is not None and not record_types:
+        return []
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "POST",
+            "wearable-observations/latest",
+            _Observations,
+            actor_id=user_id,
+            body={
+                "record_types": (
+                    list(dict.fromkeys(kind.value for kind in record_types))
+                    if record_types is not None
+                    else None
+                )
+            },
+            fallback_on_unavailable=True,
+        )
+        if result is not None:
+            return result.observations
     query = select(WearableObservation).where(
         WearableObservation.user_id == user_id,
         WearableObservation.provider == _PROVIDER,
         WearableObservation.deleted_at.is_(None),
     )
     if record_types is not None:
-        if not record_types:
-            return []
         query = query.where(WearableObservation.record_type.in_(set(record_types)))
     observations = list(
         await session.scalars(
@@ -266,6 +291,25 @@ async def read_wearable_observations(
         raise InvalidProfileProposalError(
             "wearable query limit must be between 1 and 5000"
         )
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "POST",
+            "wearable-observations/range",
+            _Observations,
+            actor_id=user_id,
+            body={
+                "record_types": list(
+                    dict.fromkeys(kind.value for kind in record_types)
+                ),
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "source_package": source_package,
+                "limit": limit,
+            },
+            fallback_on_unavailable=True,
+        )
+        if result is not None:
+            return result.observations
     query = select(WearableObservation).where(
         WearableObservation.user_id == user_id,
         WearableObservation.provider == _PROVIDER,
@@ -293,6 +337,18 @@ async def read_wearable_observation_detail(
     user_id: UUID,
     observation_id: UUID,
 ) -> WearableObservationSnapshot:
+    if settings.java_business_enabled:
+        result = await java_business_call(
+            "GET",
+            f"wearable-observations/{observation_id}",
+            _ObservationDetail,
+            actor_id=user_id,
+            fallback_on_unavailable=True,
+        )
+        if result is not None:
+            if result.observation is None:
+                raise WearableObservationNotFoundError(observation_id)
+            return result.observation
     observation = await session.scalar(
         select(WearableObservation).where(
             WearableObservation.id == observation_id,

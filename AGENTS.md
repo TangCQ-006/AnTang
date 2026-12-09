@@ -32,6 +32,7 @@
 ## 已确定技术栈
 
 - 产品业务后端采用 Java 17、Spring Boot 和 PostgreSQL。账号、授权、血糖、设备数据与评估属于业务后端职责。
+- 新增或调整业务时，优先在 Java 实现业务规则、数据库读写和汇总。保留现有客户端接口、数据和业务功能，并按功能验证与提交。
 - Agent 服务采用 Python、LangGraph 和 LangChain，负责模型调用、工具编排、对话和陪伴记忆。公共 API 兼容层使用 FastAPI，数据库结构由 Alembic 管理。
 - 后端应用日志使用 Loguru。日志只记录运行元数据，聊天正文、健康信息、提示词、密码和认证凭证不得进入日志。
 - Android App 使用 React Native、TypeScript 与 Expo；当前脚手架采用 Expo SDK 57 官方 `blank-typescript` 模板。
